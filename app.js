@@ -93,8 +93,8 @@ async function initData() {
     cCash = F.collection(db, 'office_cash'), cBank = F.collection(db, 'office_bank'),
     cA = F.collection(db, 'office_audit');
   const collFor = l => l === 'cash' ? cCash : cBank;
-  const logA = (action, entity, label, details) =>
-    F.addDoc(cA, { action, entity, label, details: details || '', at: nowLocal(), createdAt: Date.now() }).catch(() => { });
+  const logA = (b, action, entity, label, details) =>
+    b.set(F.doc(cA), { action, entity, label, details: details || '', at: nowLocal(), createdAt: Date.now() });
   const moveFromTx = (d, cname) => ({
     kind: isIn(d.kind) ? 'add' : 'spend', amount: d.amount, at: d.at,
     desc: `${cname} — ${d.desc || (isIn(d.kind) ? 'وارد' : 'صادر')}`
@@ -104,12 +104,16 @@ async function initData() {
     login: () => A.signInWithPopup(auth, new A.GoogleAuthProvider()),
     signOut: () => A.signOut(auth),
     addClient: async (name, phone) => {
-      await F.addDoc(cC, { name, phone: phone || '', createdAt: Date.now() });
-      await logA('add', 'client', name, 'إضافة عميل جديد');
+      const b = F.writeBatch(db);
+      b.set(F.doc(cC), { name, phone: phone || '', createdAt: Date.now() });
+      logA(b, 'add', 'client', name, 'إضافة عميل جديد');
+      await b.commit();
     },
     updateClient: async (id, name, phone) => {
-      await F.updateDoc(F.doc(cC, id), { name, phone: phone || '' });
-      await logA('edit', 'client', name, 'تعديل بيانات العميل');
+      const b = F.writeBatch(db);
+      b.update(F.doc(cC, id), { name, phone: phone || '' });
+      logA(b, 'edit', 'client', name, 'تعديل بيانات العميل');
+      await b.commit();
     },
     delClient: async id => {
       const c = clients.find(x => x.id === id);
@@ -119,63 +123,71 @@ async function initData() {
         if (t.linkedColl && t.linkedId) b.delete(F.doc(collFor(t.linkedColl), t.linkedId));
       }
       b.delete(F.doc(cC, id));
+      logA(b, 'delete', 'client', c ? c.name : '', 'حذف العميل وكل عملياته');
       await b.commit();
-      await logA('delete', 'client', c ? c.name : '', 'حذف العميل وكل عملياته');
     },
     saveTx: async (existing, d, link) => {
       const cname = clientName(d.clientId);
       const what = `${isIn(d.kind) ? 'وارد' : 'صادر'} ${num(d.amount)} ر.س`;
+      const b = F.writeBatch(db);
       if (existing) {
         const oldC = existing.linkedColl || '', oldI = existing.linkedId || '';
         let linkedColl = '', linkedId = '';
         if (oldC && oldI) {
           if (link === oldC) {
-            await F.updateDoc(F.doc(collFor(oldC), oldI), moveFromTx(d, cname));
+            b.update(F.doc(collFor(oldC), oldI), moveFromTx(d, cname));
             linkedColl = oldC; linkedId = oldI;
           } else {
-            await F.deleteDoc(F.doc(collFor(oldC), oldI));
+            b.delete(F.doc(collFor(oldC), oldI));
           }
         }
         if (!linkedId && link) {
           const mref = F.doc(collFor(link));
-          await F.setDoc(mref, { ...moveFromTx(d, cname), linkedTxId: existing.id, createdAt: Date.now() });
+          b.set(mref, { ...moveFromTx(d, cname), linkedTxId: existing.id, createdAt: Date.now() });
           linkedColl = link; linkedId = mref.id;
         }
-        await F.updateDoc(F.doc(cT, existing.id), { ...d, linkedColl, linkedId, updatedAt: Date.now() });
-        await logA('edit', 'tx', cname, what);
+        b.update(F.doc(cT, existing.id), { ...d, linkedColl, linkedId, updatedAt: Date.now() });
+        logA(b, 'edit', 'tx', cname, what);
       } else {
         const tref = F.doc(cT);
         let linkedColl = '', linkedId = '';
         if (link) {
           const mref = F.doc(collFor(link));
-          await F.setDoc(mref, { ...moveFromTx(d, cname), linkedTxId: tref.id, createdAt: Date.now() });
+          b.set(mref, { ...moveFromTx(d, cname), linkedTxId: tref.id, createdAt: Date.now() });
           linkedColl = link; linkedId = mref.id;
         }
-        await F.setDoc(tref, { ...d, linkedColl, linkedId, createdAt: Date.now() });
-        await logA('add', 'tx', cname, what);
+        b.set(tref, { ...d, linkedColl, linkedId, createdAt: Date.now() });
+        logA(b, 'add', 'tx', cname, what);
       }
+      await b.commit();
     },
     delTx: async id => {
       const t = txs.find(x => x.id === id);
-      if (t && t.linkedColl && t.linkedId) await F.deleteDoc(F.doc(collFor(t.linkedColl), t.linkedId));
-      await F.deleteDoc(F.doc(cT, id));
-      await logA('delete', 'tx', t ? clientName(t.clientId) : '', t ? `${isIn(t.kind) ? 'وارد' : 'صادر'} ${num(t.amount)} ر.س` : '');
+      const b = F.writeBatch(db);
+      if (t && t.linkedColl && t.linkedId) b.delete(F.doc(collFor(t.linkedColl), t.linkedId));
+      b.delete(F.doc(cT, id));
+      logA(b, 'delete', 'tx', t ? clientName(t.clientId) : '', t ? `${isIn(t.kind) ? 'وارد' : 'صادر'} ${num(t.amount)} ر.س` : '');
+      await b.commit();
     },
     saveMove: async (which, existing, d) => {
       const label = which === 'cash' ? 'الكاش' : 'البنك';
       const what = `${d.kind === 'add' ? 'إضافة' : 'صرف'} ${num(d.amount)} ر.س`;
+      const b = F.writeBatch(db);
       if (existing) {
-        await F.updateDoc(F.doc(collFor(which), existing.id), { ...d, updatedAt: Date.now() });
-        await logA('edit', which, label, what);
+        b.update(F.doc(collFor(which), existing.id), { ...d, updatedAt: Date.now() });
+        logA(b, 'edit', which, label, what);
       } else {
-        await F.addDoc(collFor(which), { ...d, createdAt: Date.now() });
-        await logA('add', which, label, what);
+        b.set(F.doc(collFor(which)), { ...d, createdAt: Date.now() });
+        logA(b, 'add', which, label, what);
       }
+      await b.commit();
     },
     delMove: async (which, id) => {
       const m = (which === 'cash' ? cash : bank).find(x => x.id === id);
-      await F.deleteDoc(F.doc(collFor(which), id));
-      await logA('delete', which, which === 'cash' ? 'الكاش' : 'البنك', m ? `${m.kind === 'add' ? 'إضافة' : 'صرف'} ${num(m.amount)} ر.س` : '');
+      const b = F.writeBatch(db);
+      b.delete(F.doc(collFor(which), id));
+      logA(b, 'delete', which, which === 'cash' ? 'الكاش' : 'البنك', m ? `${m.kind === 'add' ? 'إضافة' : 'صرف'} ${num(m.amount)} ر.س` : '');
+      await b.commit();
     }
   };
   A.onAuthStateChanged(auth, u => {
