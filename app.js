@@ -24,6 +24,7 @@ const I = {
 const NAV = [
   ['home', 'لوحة التحكم', 'dash'],
   ['clients', 'العملاء', 'users'],
+  ['other', 'عملاء آخرين', 'users'],
   ['table', 'قائمة العملاء', 'table'],
   ['cash', 'الكاش', 'cash'],
   ['bank', 'البنك', 'bank'],
@@ -50,13 +51,17 @@ async function initData() {
     clients = [
       { id: 'c1', name: 'محمد زمان', phone: '0555000111', createdAt: 1 },
       { id: 'c2', name: 'نعيم عبدالله', phone: '', createdAt: 2 },
-      { id: 'c3', name: 'شفيق حسن', phone: '0555111222', createdAt: 3 }
+      { id: 'c3', name: 'شفيق حسن', phone: '0555111222', createdAt: 3 },
+      { id: 'c4', name: 'خليف', phone: '', group: 'other', createdAt: 4 },
+      { id: 'c5', name: 'سلطان', phone: '', group: 'other', createdAt: 5 }
     ];
     txs = [
       { id: 't1', clientId: 'c1', kind: 'in', amount: 1000, at: '2026-11-28T10:30', desc: 'إيداع تحويل', notes: '', linkedColl: 'cash', linkedId: 'm1', createdAt: 1 },
       { id: 't2', clientId: 'c1', kind: 'out', amount: 500, at: '2026-11-29T13:00', desc: 'رسوم تجديد إقامة', notes: 'سنة كاملة', createdAt: 2 },
       { id: 't3', clientId: 'c2', kind: 'in', amount: 2000, at: '2026-11-30T09:15', desc: 'دفعة أولى', notes: '', linkedColl: 'bank', linkedId: 'b2', createdAt: 3 },
       { id: 't4', clientId: 'c2', kind: 'out', amount: 750, at: '2026-12-01T16:45', desc: 'تأمين طبي', notes: '', createdAt: 4 },
+      { id: 't6', clientId: 'c4', kind: 'out', amount: 150, at: '2026-12-02T00:00', desc: 'رصيد سابق', notes: '', createdAt: 6 },
+      { id: 't7', clientId: 'c5', kind: 'in', amount: 250, at: '2026-12-02T00:00', desc: 'رصيد سابق', notes: '', createdAt: 7 },
       { id: 't5', clientId: 'c3', kind: 'out', amount: 300, at: '2026-12-01T18:20', desc: 'رسوم معاملة تعقيب', notes: '', createdAt: 5 }
     ];
     cash = [
@@ -103,9 +108,9 @@ async function initData() {
   api = {
     login: () => A.signInWithPopup(auth, new A.GoogleAuthProvider()),
     signOut: () => A.signOut(auth),
-    addClient: async (name, phone) => {
+    addClient: async (name, phone, group) => {
       const b = F.writeBatch(db);
-      b.set(F.doc(cC), { name, phone: phone || '', createdAt: Date.now() });
+      b.set(F.doc(cC), { name, phone: phone || '', ...(group ? { group } : {}), createdAt: Date.now() });
       logA(b, 'add', 'client', name, 'إضافة عميل جديد');
       await b.commit();
     },
@@ -215,7 +220,7 @@ function demoApi() {
   const cut = (arr, id) => { const i = arr.findIndex(x => x.id === id); if (i > -1) arr.splice(i, 1); };
   return {
     login: async () => { }, signOut: async () => { },
-    addClient: async (name, phone) => { clients.push({ id: 'c' + Date.now(), name, phone, createdAt: Date.now() }); dLog('add', 'client', name, 'إضافة عميل جديد'); render(); },
+    addClient: async (name, phone, group) => { clients.push({ id: 'c' + Date.now(), name, phone, ...(group ? { group } : {}), createdAt: Date.now() }); dLog('add', 'client', name, 'إضافة عميل جديد'); render(); },
     updateClient: async (id, name, phone) => { Object.assign(clients.find(c => c.id === id), { name, phone }); dLog('edit', 'client', name, 'تعديل بيانات العميل'); render(); },
     delClient: async id => {
       for (const t of txs.filter(t => t.clientId === id)) if (t.linkedColl && t.linkedId) cut(arrFor(t.linkedColl), t.linkedId);
@@ -278,6 +283,7 @@ function render() {
   let content = '';
   if (view.page === 'home') content = homeView();
   else if (view.page === 'clients') content = clientsView();
+  else if (view.page === 'other') content = otherView();
   else if (view.page === 'client') content = clientView();
   else if (view.page === 'table') content = tableView();
   else if (view.page === 'cash') content = treasView('cash');
@@ -293,7 +299,7 @@ function shell(content) {
   <div class="scrim${drawer ? ' on' : ''}" data-a="drawer"></div>
   <aside class="side${drawer ? ' open' : ''}">
     <div class="brand"><div class="logo">${ICON}</div><div>حساب المكتب</div></div>
-    <nav>${NAV.map(([k, l, ic]) => `<button class="navi${view.page === k || (view.page === 'client' && k === 'clients') ? ' on' : ''}" data-nav="${k}">${I[ic]}<span>${l}</span></button>`).join('')}</nav>
+    <nav>${NAV.map(([k, l, ic]) => `<button class="navi${view.page === k || ((view.page === 'client') && k === (curClientOther() ? 'other' : 'clients')) ? ' on' : ''}" data-nav="${k}">${I[ic]}<span>${l}</span></button>`).join('')}</nav>
     <button class="btn sm logout" data-a="out">تسجيل خروج</button>
   </aside>
   <main class="main">
@@ -350,22 +356,47 @@ function recentRow(r) {
 }
 function clientsView() {
   const q = search.trim();
-  const list = clients.filter(c => !q || c.name.includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  const list = clients.filter(c => c.group !== 'other').filter(c => !q || c.name.includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   return `<div class="bar"><input id="q" placeholder="ابحث باسم العميل" value="${esc(search)}"><button class="btn gold" data-a="newclient">+ عميل</button></div>
 <div class="list">${list.length ? list.map(c => `<div class="row" data-a="open" data-id="${c.id}">
   <div><div class="name">${esc(c.name)}</div><div class="sub">${c.phone ? esc(c.phone) + ' · ' : ''}${txs.filter(t => t.clientId === c.id).length} عملية</div></div>
   <div class="amt">${balTag(balOf(c.id))}</div></div>`).join('') :
     `<div class="empty">${clients.length ? 'لا نتائج' : 'لا يوجد عملاء بعد.<br>اضغط «+ عميل» لإضافة أول عميل.'}</div>`}</div>`;
 }
+const isOther = c => c && c.group === 'other';
+const curClientOther = () => isOther(clients.find(x => x.id === view.id));
+function otherView() {
+  const q = search.trim();
+  const all = clients.filter(isOther);
+  const list = all.filter(c => !q || c.name.includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  const owedOffice = all.reduce((s, c) => { const b = balOf(c.id); return b < 0 ? s - b : s; }, 0);
+  const owedClients = all.reduce((s, c) => { const b = balOf(c.id); return b > 0 ? s + b : s; }, 0);
+  return `<div class="card"><small class="sub">قائمة منفصلة للعملاء غير المستمرين، وأرصدتها محسوبة ضمن حساب المكتب</small>
+  <div class="moqaf-g" style="margin-top:10px"><div class="mq"><small>لنا عندهم</small><b class="pos">${sar(owedOffice)}</b></div><div class="mq"><small>لهم عندنا</small><b class="neg">${sar(owedClients)}</b></div></div></div>
+<div class="bar"><input id="q" placeholder="ابحث باسم العميل" value="${esc(search)}"><button class="btn gold" data-a="newother">+ عميل</button></div>
+<div class="list">${list.length ? list.map(c => `<div class="row" data-a="open" data-id="${c.id}">
+  <div><div class="name">${esc(c.name)}</div><div class="sub">${txs.filter(t => t.clientId === c.id).length} عملية</div></div>
+  <div class="amt">${balTag(balOf(c.id))}</div></div>`).join('') : '<div class="empty">لا يوجد عملاء</div>'}</div>`;
+}
+function sideCol(title, cls, kind, list) {
+  const total = list.reduce((s, t) => s + Number(t.amount || 0), 0);
+  return `<div class="oc"><div class="oc-h ${cls}">${title}<b>${sar(total)}</b></div>
+  <button class="btn sm ${cls === 'neg' ? 'danger' : 'gold'}" style="width:100%;margin:8px 0" data-a="newtxk" data-k="${kind}">+ ${title}</button>
+  ${list.length ? list.map(t => `<div class="tx"><div><div class="name" style="font-size:14px">${esc(t.desc || title)}</div>
+  <div class="sub">${dOnly(t.at)}${t.notes ? ' · ' + esc(t.notes) : ''}</div>
+  <div class="acts"><button data-a="edittx" data-id="${t.id}">تعديل</button><button data-a="deltx" data-id="${t.id}">حذف</button></div></div>
+  <div class="amt ${cls}">${num(t.amount)}</div></div>`).join('') : '<div class="empty">لا شيء</div>'}</div>`;
+}
 function clientView() {
   const c = clients.find(x => x.id === view.id);
   if (!c) { view = { page: 'clients' }; return clientsView(); }
   const list = txs.filter(t => t.clientId === c.id).sort(descS);
-  return `<div class="head"><button class="back" data-nav="clients">→</button><div class="h1">${esc(c.name)}</div>
+  const oth = isOther(c);
+  return `<div class="head"><button class="back" data-nav="${oth ? 'other' : 'clients'}">→</button><div class="h1">${esc(c.name)}</div>
   <button class="btn sm" data-a="editclient">تعديل</button><button class="btn sm danger" data-a="delclient">حذف</button></div>
 <div class="card bal"><small>الرصيد الحالي</small><div class="big">${balTag(balOf(c.id))}</div>${c.phone ? `<div class="sub" style="margin-top:6px">${esc(c.phone)}</div>` : ''}</div>
-<div class="bar"><button class="btn gold" style="flex:1" data-a="newtx">+ عملية (وارد / صادر)</button></div>
-<div class="card pad0">${list.length ? list.map(txRow).join('') : '<div class="empty">لا توجد عمليات</div>'}</div>`;
+${oth ? `<div class="ocols">${sideCol('صادر', 'neg', 'out', list.filter(t => !isIn(t.kind)))}${sideCol('وارد', 'pos', 'in', list.filter(t => isIn(t.kind)))}</div>` : `<div class="bar"><button class="btn gold" style="flex:1" data-a="newtx">+ عملية (وارد / صادر)</button></div>
+<div class="card pad0">${list.length ? list.map(txRow).join('') : '<div class="empty">لا توجد عمليات</div>'}</div>`}`;
 }
 function txRow(t) {
   const linked = t.linkedColl ? `<span class="badge lnk">مرتبطة ب${t.linkedColl === 'cash' ? 'الكاش' : 'البنك'}</span>` : '';
@@ -536,7 +567,7 @@ function modal(html) {
   m.innerHTML = `<div class="sheet">${html}</div>`;
   document.body.appendChild(m); return m;
 }
-function clientModal(existing) {
+function clientModal(existing, group) {
   const m = modal(`<h3>${existing ? 'تعديل عميل' : 'عميل جديد'}</h3>
   <label>اسم العميل</label><input id="cn" value="${esc(existing ? existing.name : '')}">
   <label>رقم الهاتف (اختياري)</label><input id="cp" type="tel" inputmode="tel" value="${esc(existing ? existing.phone || '' : '')}">
@@ -551,14 +582,14 @@ function clientModal(existing) {
       m.remove();
       try {
         if (existing) await api.updateClient(existing.id, name, phone);
-        else await api.addClient(name, phone);
+        else await api.addClient(name, phone, group);
         toast('تم الحفظ');
       } catch (er) { toast('تعذر الحفظ'); }
     }
   };
 }
-function txModal(existing) {
-  let kind = existing ? existing.kind : 'in';
+function txModal(existing, preset) {
+  let kind = existing ? existing.kind : (preset || 'in');
   const m = modal(`<h3>${existing ? 'تعديل عملية' : 'عملية جديدة'}</h3>
   <label>النوع</label><div class="seg"><button data-k="in" class="cr">وارد</button><button data-k="out" class="db">صادر</button></div>
   <label>المبلغ (ر.س)</label><input id="am" type="number" inputmode="decimal" min="0" step="any" value="${existing ? existing.amount : ''}">
@@ -621,6 +652,8 @@ document.addEventListener('click', async e => {
     else if (a === 'editclient') clientModal(clients.find(c => c.id === view.id));
     else if (a === 'delclient') { if (confirm('حذف العميل وكل عملياته وحركاته المرتبطة؟')) { await api.delClient(view.id); view = { page: 'clients' }; if (DEMO) render(); } }
     else if (a === 'newtx') txModal(null);
+    else if (a === 'newtxk') txModal(null, el.dataset.k);
+    else if (a === 'newother') clientModal(null, 'other');
     else if (a === 'edittx') txModal(txs.find(t => t.id === id));
     else if (a === 'deltx') { const t = txs.find(x => x.id === id); if (confirm('حذف العملية؟' + (t && t.linkedId ? '\nستُحذف حركة الخزينة/البنك المرتبطة بها أيضاً.' : ''))) { await api.delTx(id); if (DEMO) render(); } }
     else if (a === 'addmove') moveModal(view.page, el.dataset.k, null);
